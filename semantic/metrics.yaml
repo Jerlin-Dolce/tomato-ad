@@ -1,0 +1,190 @@
+version: "1.0"
+name: tomato_boost_semantic_layer
+description: >
+  Canonical metric definitions, entity relationships, and resolved ambiguities
+  for Tomato Ads (Boost CPC advertising across 9 Indian cities, 6 April - 4 October 2026).
+
+timeframe:
+  start_date: "2026-04-06"
+  end_date: "2026-10-04"
+  weeks: 26
+  week_definition: "Monday-Sunday anchored to 2026-04-06 (Week 1). Note: Week 21 = 2026-08-24 to 2026-08-30 (ISO Week 35)."
+  timezone: "IST (Asia/Kolkata)"
+
+rollout_cohorts:
+  early:
+    launch_date: "2026-06-01"
+    launch_week: 9
+    cities: [Bengaluru, Hyderabad, Pune, Chennai]
+  late:
+    launch_date: "2026-07-27"
+    launch_week: 17
+    cities: [Mumbai, Delhi, Kolkata, Ahmedabad, Jaipur]
+
+resolved_ambiguities:
+  - term: "GMV"
+    raw_spec: "the value of orders"
+    decision: "Sum of items_value_inr for status = 'delivered' only (excludes cancelled, payment_failed, delivery fees, and discounts)."
+    alternatives_tracked:
+      - "net_paid_gmv = items_value_inr + delivery_fee_inr - discount_inr (delivered)"
+      - "gross_attempts_value = items_value_inr (all statuses)"
+    rationale: "Unfulfilled orders generate zero marketplace value; delivery fees are logistics pass-through; discounts are promotional contra-revenue."
+  - term: "Attributed Order & ROAS Window"
+    raw_spec: "an order that came from an ad click (Sales reports 3x)"
+    decision: "Order-level last-click attribution matching (customer_id, restaurant_id) with click_ts <= order_ts. Primary analytic window = 24 hours delivered (3.12x); Sales benchmark = 7 days delivered (3.79x, 4.01x all attempts)."
+    rationale: "Food delivery intent decays rapidly after clicking. Order-level last-click prevents double-counting one order across multiple clicks."
+  - term: "CTR Denominator"
+    raw_spec: "clicks divided by impressions"
+    decision: "Primary = clicks / total served impressions (2.29%). Secondary reported = clicks / viewable_impressions (3.52%)."
+    rationale: "Standard CPC ad industry practice uses served impressions as the denominator; viewable CTR is exposed for creative quality diagnostics."
+  - term: "Order Deduplication & City Aliases"
+    raw_spec: "Exported from production; check before you trust it"
+    decision: "Deduplicated 1,200 duplicate order_id rows (preferring non-null customer_id and canonical city). Mapped New Delhi->Delhi, Calcutta->Kolkata, Bombay->Mumbai, Bangalore->Bengaluru."
+    rationale: "Raw duplicates inflated GMV by ~₹690K and split city-level rollups."
+  - term: "Missing customer_id"
+    raw_spec: "400 raw rows (397 unique orders) have blank customer_id"
+    decision: "Retained in GMV/order counts, excluded from customer-level click attribution."
+    rationale: "Orders are real transactions with valid order_id/value/status."
+
+metrics:
+  gmv:
+    label: "GMV (Delivered Items Value)"
+    sql: "SUM(gmv_inr)"
+    table: "fct_orders"
+    filter: "is_delivered = 1"
+    unit: "INR"
+    description: "Total items_value_inr of delivered orders (deduplicated)."
+  ad_spend:
+    label: "Ad Spend"
+    sql: "SUM(cost_inr)"
+    table: "fct_ad_clicks"
+    unit: "INR"
+    description: "Total CPC charges paid by restaurants for Boost clicks."
+  ctr_served:
+    label: "CTR (Served)"
+    sql: "1.0 * COUNT(clicks) / NULLIF(SUM(impressions), 0)"
+    tables: ["fct_ad_clicks", "fct_ad_impressions"]
+    unit: "ratio"
+    description: "Total Boost clicks divided by total served impressions."
+  ctr_viewable:
+    label: "CTR (Viewable)"
+    sql: "1.0 * COUNT(clicks) / NULLIF(SUM(viewable_impressions), 0)"
+    tables: ["fct_ad_clicks", "fct_ad_impressions"]
+    unit: "ratio"
+    description: "Total Boost clicks divided by viewable impressions."
+  click_conversion_rate_24h:
+    label: "Click Conversion Rate (24h Delivered)"
+    sql: "1.0 * SUM(conv_24h_deliv) / NULLIF(COUNT(*), 0)"
+    table: "fct_click_conversions"
+    unit: "ratio"
+    description: "Share of Boost clicks followed by a delivered order at the same restaurant within 24 hours."
+  click_conversion_rate_7d:
+    label: "Click Conversion Rate (7d Delivered)"
+    sql: "1.0 * SUM(conv_7d_deliv) / NULLIF(COUNT(*), 0)"
+    table: "fct_click_conversions"
+    unit: "ratio"
+    description: "Share of Boost clicks followed by a delivered order at the same restaurant within 7 days."
+  session_conversion_rate:
+    label: "Session Conversion Rate"
+    sql: "1.0 * SUM(delivered_orders) / NULLIF(SUM(sessions), 0)"
+    table: "mart_city_week"
+    unit: "ratio"
+    description: "Delivered orders divided by app sessions."
+  naive_roas_sales_7d:
+    label: "Naive ROAS (7d Last-Click, Delivered)"
+    sql: "SUM(CASE WHEN in_7d = 1 THEN gmv_inr ELSE 0 END) / (SELECT SUM(cost_inr) FROM fct_ad_clicks)"
+    table: "fct_order_attribution"
+    unit: "x"
+    description: "Last-click attributed delivered GMV within 7 days divided by ad spend (3.79x; 4.01x all attempts)."
+  naive_roas_24h:
+    label: "Naive ROAS (24h Last-Click, Delivered)"
+    sql: "SUM(CASE WHEN in_24h = 1 THEN gmv_inr ELSE 0 END) / (SELECT SUM(cost_inr) FROM fct_ad_clicks)"
+    table: "fct_order_attribution"
+    unit: "x"
+    description: "Last-click attributed delivered GMV within 24 hours divided by ad spend (3.12x)."
+  incremental_roas:
+    label: "Causal Incremental ROAS (iROAS)"
+    sql: "DiD ATT * treated_restaurant_weeks / treated_ad_spend_inr"
+    method: "Two-way fixed effects Difference-in-Differences exploiting staggered city rollout"
+    estimate: "0.56x (95% CI: 0.40x-0.72x matched adopters; 0.08x-1.04x city-level ITT)"
+    unit: "x"
+    description: "True incremental GMV created by Boost that would not have occurred without ads, per rupee spent."
+  payment_fail_rate:
+    label: "Payment Failure Rate"
+    sql: "1.0 * SUM(is_payment_failed) / NULLIF(COUNT(*), 0)"
+    table: "fct_orders"
+    unit: "ratio"
+    description: "Share of unique order attempts failing at payment."
+  cancel_rate:
+    label: "Order Cancellation Rate"
+    sql: "1.0 * SUM(is_cancelled) / NULLIF(COUNT(*), 0)"
+    table: "fct_orders"
+    unit: "ratio"
+    description: "Share of unique order attempts cancelled."
+  aov:
+    label: "Average Order Value (AOV)"
+    sql: "AVG(items_value_inr)"
+    table: "fct_orders"
+    filter: "is_delivered = 1"
+    unit: "INR"
+    description: "Mean items value across delivered orders."
+  active_campaign:
+    label: "Active Campaign"
+    sql: "COUNT(DISTINCT campaign_id) WHERE ad_spend_inr > 0"
+    table: "mart_campaign_performance"
+    unit: "campaigns"
+    description: "Campaigns that recorded at least one paid Boost click during the study window."
+
+tables:
+  dim_city:
+    grain: "1 row per canonical city (9 rows)"
+    columns: [city, launch_cohort, launch_date, launch_week, region]
+  dim_date:
+    grain: "1 row per date (182 rows)"
+    columns: [date, week_num, iso_week, week_start, week_end, month, day_of_week, day_name, is_weekend]
+  dim_calendar_city:
+    grain: "1 row per city x date (1,638 rows)"
+    columns: [date, city, week_num, rain_mm, is_rainy, is_heavy_rain, is_festival, festival_name]
+  dim_restaurant:
+    grain: "1 row per restaurant (1,080 rows)"
+    columns: [restaurant_id, name, city, launch_cohort, cuisine, rating, rating_band, avg_item_price, onboarded_at, ran_boost, boost_start_date, boost_end_date, boost_objective]
+  dim_campaign:
+    grain: "1 row per Boost campaign (411 rows)"
+    columns: [campaign_id, restaurant_id, city, launch_cohort, cuisine, start_date, end_date, start_week, end_week, cpc_bid_inr, daily_budget_inr, objective, planned_days]
+  fct_orders:
+    grain: "1 row per deduplicated order attempt (811,935 rows)"
+    columns: [order_id, restaurant_id, customer_id, city, raw_city, order_ts, order_date, order_hour, week_num, platform, app_version, payment_method, items_value_inr, delivery_fee_inr, discount_inr, total_paid_inr, gmv_inr, status, is_delivered, is_cancelled, is_payment_failed, was_city_aliased, had_duplicate]
+  fct_ad_clicks:
+    grain: "1 row per Boost click (804,876 rows)"
+    columns: [click_id, restaurant_id, customer_id, city, click_ts, click_date, click_hour, week_num, campaign_id, cost_inr, platform, is_before_campaign_start, is_pre_launch]
+  fct_ad_impressions:
+    grain: "1 row per campaign x date (30,821 rows)"
+    columns: [campaign_id, restaurant_id, city, date, week_num, impressions, viewable_impressions, is_before_campaign_start, is_pre_launch]
+  fct_sessions:
+    grain: "1 row per city x date x platform x app_version (4,920 rows)"
+    columns: [city, date, week_num, platform, app_version, sessions]
+  fct_order_attribution:
+    grain: "1 row per 7d last-click attributed order (54,128 rows)"
+    columns: [order_id, click_id, campaign_id, restaurant_id, customer_id, city, order_date, week_num, click_ts, order_ts, hours_since_click, in_1h, in_24h, in_72h, in_7d, order_status, items_value_inr, gmv_inr]
+  fct_click_conversions:
+    grain: "1 row per Boost click (804,876 rows)"
+    columns: [click_id, campaign_id, restaurant_id, customer_id, city, cuisine, click_date, week_num, cost_inr, conv_1h_any, conv_24h_any, conv_72h_any, conv_7d_any, conv_1h_deliv, conv_24h_deliv, conv_72h_deliv, conv_7d_deliv, attr_gmv_24h, attr_gmv_7d, attr_any_items_7d]
+  mart_city_week:
+    grain: "1 row per city x week (234 rows)"
+    columns: [city, launch_cohort, launch_week, is_post_launch, week_num, week_start, week_end, sessions, order_attempts, delivered_orders, cancelled_orders, payment_failed_orders, session_cvr, attempt_rate, payment_fail_rate, cancel_rate, gmv_inr, gross_items_value_inr, delivered_discounts_inr, delivered_fees_inr, aov_inr, unique_buyers, impressions, viewable_impressions, clicks, ad_spend_inr, active_advertisers, total_rain_mm, rainy_days, festival_days, festivals]
+  mart_restaurant_week:
+    grain: "1 row per restaurant x week (28,080 rows)"
+    columns: [restaurant_id, city, launch_cohort, cuisine, rating, rating_band, ran_boost, boost_objective, week_num, week_start, is_advertising_week, order_attempts, delivered_orders, gmv_inr, gross_items_value_inr, unique_buyers, impressions, viewable_impressions, clicks, ad_spend_inr]
+  mart_campaign_performance:
+    grain: "1 row per Boost campaign (411 rows)"
+    columns: [campaign_id, restaurant_id, restaurant_name, city, launch_cohort, cuisine, rating, objective, start_date, end_date, cpc_bid_inr, daily_budget_inr, impressions, viewable_impressions, clicks, ad_spend_inr, unique_clickers, ctr_served, ctr_viewable, actual_cpc_inr, orders_24h_deliv, orders_7d_deliv, orders_7d_any, attr_gmv_24h, attr_gmv_7d, attr_any_items_7d, roas_24h_deliv, roas_7d_deliv, roas_7d_any]
+
+safety_policy:
+  read_only: true
+  blocked_operations: [INSERT, UPDATE, DELETE, DROP, ALTER, CREATE, TRUNCATE, REPLACE, ATTACH, DETACH, PRAGMA, VACUUM, REINDEX, GRANT, REVOKE]
+  ambiguity_triggers:
+    - "Unqualified 'ROAS' without saying sales/naive/incremental/24h/7d"
+    - "Unqualified 'conversion rate' without saying click vs session"
+    - "Unqualified 'revenue' when ambiguous between GMV, net paid, and ad revenue"
+    - "Unqualified 'best' / 'top' / 'worst' restaurant or city without specifying metric"
+    - "Relative time periods not grounded in the 2026-04-06 to 2026-10-04 window (e.g. 'yesterday', 'last week' without date)"

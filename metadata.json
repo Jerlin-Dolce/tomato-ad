@@ -1,0 +1,6 @@
+{
+  "name": "Tomato Ads Analytics & AI Analyst",
+  "description": "Incrementality analysis, Week-21 root cause forensics, dual-audience Boost dashboards, budget optimiser, and read-only Gemini text-to-SQL analyst over 1.65M production rows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
